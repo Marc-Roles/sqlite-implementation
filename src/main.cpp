@@ -3,7 +3,6 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <vector>
 
 int HEADER = 100;
@@ -42,6 +41,39 @@ size_t serial_type_size(uint64_t serial) {
     return (serial - 12) / 2;
   return (serial - 13) / 2;
 }
+
+std::vector<std::string> read_record(const std::vector<uint8_t> &page,
+                                     size_t offset) {
+  size_t pos = offset;
+  read_varint(page.data(), pos); // size
+  read_varint(page.data(), pos); // rowid
+
+  size_t header_start = pos;
+  uint64_t header_size = read_varint(page.data(), pos);
+  size_t header_end = header_start + header_size;
+
+  std::vector<uint64_t> serial_types;
+  while (pos < header_end) {
+    serial_types.push_back(read_varint(page.data(), pos));
+  }
+
+  std::vector<std::string> columns;
+  for (uint64_t serial : serial_types) {
+    size_t len = serial_type_size(serial);
+
+    if (serial >= 13 && serial % 2 == 1) {
+      std::string text(reinterpret_cast<const char *>(page.data() + pos), len);
+      columns.push_back(text);
+    } else {
+      columns.push_back("");
+    }
+
+    pos += len;
+  }
+
+  return columns;
+}
+
 int main(int argc, char *argv[]) {
   // Flush after every std::cout / std::cerr
   std::cout << std::unitbuf;
@@ -100,37 +132,15 @@ int main(int argc, char *argv[]) {
     database_file.seekg(0);
     database_file.read(reinterpret_cast<char *>(page.data()), page_size);
 
-    size_t ptr = HEADER + 8;
-    uint16_t cell_offset = (page[ptr] << 8) | page[ptr + 1];
-
-    size_t pos = cell_offset;
-    uint64_t payload_size = read_varint(page.data(), pos);
-    uint64_t row_id = read_varint(page.data(), pos);
-    size_t header_start = pos;
-    uint64_t header_size = read_varint(page.data(), pos);
-    size_t header_end = header_start + header_size;
-
-    std::vector<uint64_t> serial_types;
-    while (pos < header_end) {
-      serial_types.push_back(read_varint(page.data(), pos));
+    uint64_t num_cells = (page[HEADER + 3] << 8) | page[HEADER + 4];
+    for (int i = 0; i < num_cells; i++) {
+      size_t ptr = HEADER + 8 + i * 2;
+      uint16_t cell_offset = (page[ptr] << 8) | page[ptr + 1];
+      std::vector<std::string> cols = read_record(page, cell_offset);
+      if (cols[1].starts_with("sqlite_"))
+        continue;
+      std::cout << cols[1] << " ";
     }
-
-    std::vector<std::string> columns;
-    for (uint64_t serial : serial_types) {
-      size_t len = serial_type_size(serial);
-
-      if (serial >= 13 && serial % 2 == 1) {
-        std::string text(reinterpret_cast<const char *>(page.data() + pos),
-                         len);
-        columns.push_back(text);
-      } else {
-        columns.push_back("");
-      }
-
-      pos += len;
-    }
-
-    std::cout << columns[1] << std::endl;
   }
 
   return 0;
