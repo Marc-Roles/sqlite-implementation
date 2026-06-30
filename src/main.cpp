@@ -1,9 +1,15 @@
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <ios>
 #include <iostream>
+#include <sstream>
+#include <stdexcept>
 #include <vector>
+
+#include "utils.h"
 
 int HEADER = 100;
 
@@ -12,66 +18,35 @@ unsigned short two_be_bytes_to_char(char buffer[]) {
           (static_cast<unsigned char>(buffer[0]) << 8));
 }
 
-uint64_t read_varint(const uint8_t *data, size_t &pos) {
-  uint64_t value = 0;
-  for (int i = 0; i < 9; i++) {
-    uint8_t byte = data[pos++];
-    value = (value << 7) | (byte & 0x7F);
-    if ((byte & 0x80) == 0) {
-      return value;
+struct Database {
+  std::ifstream file;
+  uint16_t page_size;
+
+  Database(const std::string &path) : file(path, std::ios::binary) {
+    if (!file) {
+      throw std::runtime_error("Failed to open the database file: " + path);
     }
-  }
-  return value;
-}
-
-size_t serial_type_size(uint64_t serial) {
-  if (serial == 0)
-    return 0;
-  if (serial >= 1 && serial <= 4)
-    return serial;
-  if (serial == 5)
-    return 6;
-  if (serial == 6)
-    return 8;
-  if (serial == 7)
-    return 8;
-  if (serial == 8 || serial == 9)
-    return 0;
-  if (serial >= 12 && serial % 2 == 0)
-    return (serial - 12) / 2;
-  return (serial - 13) / 2;
-}
-
-std::vector<std::string> read_record(const std::vector<uint8_t> &page,
-                                     size_t offset) {
-  size_t pos = offset;
-  read_varint(page.data(), pos); // size
-  read_varint(page.data(), pos); // rowid
-
-  size_t header_start = pos;
-  uint64_t header_size = read_varint(page.data(), pos);
-  size_t header_end = header_start + header_size;
-
-  std::vector<uint64_t> serial_types;
-  while (pos < header_end) {
-    serial_types.push_back(read_varint(page.data(), pos));
+    file.seekg(16);
+    uint8_t buf[2];
+    file.read(reinterpret_cast<char *>(buf), 2);
+    page_size = big_endian_bytes_to_short(buf, 2);
   }
 
-  std::vector<std::string> columns;
-  for (uint64_t serial : serial_types) {
-    size_t len = serial_type_size(serial);
-
-    if (serial >= 13 && serial % 2 == 1) {
-      std::string text(reinterpret_cast<const char *>(page.data() + pos), len);
-      columns.push_back(text);
-    } else {
-      columns.push_back("");
-    }
-
-    pos += len;
+  std::vector<uint8_t> read_page(uint32_t page_number) {
+    std::vector<uint8_t> page(page_size);
+    file.seekg(static_cast<std::streamoff>(page_number - 1) * page_size);
+    file.read(reinterpret_cast<char *>(page.data()), page_size);
+    return page;
   }
+};
 
-  return columns;
+std::vector<std::string> split_ws(const std::string &s) {
+  std::vector<std::string> out;
+  std::istringstream iss(s);
+  std::string word;
+  while (iss >> word)
+    out.push_back(word);
+  return out;
 }
 
 int main(int argc, char *argv[]) {
@@ -93,44 +68,17 @@ int main(int argc, char *argv[]) {
 
   // INFO: Db information
   if (command == ".dbinfo") {
-    std::ifstream database_file(database_file_path, std::ios::binary);
-    if (!database_file) {
-      std::cerr << "Failed to open the database file" << std::endl;
-      return 1;
-    }
+    Database db(database_file_path);
+    std::vector<uint8_t> page = db.read_page(1);
+    uint16_t num_tables =
+        big_endian_bytes_to_short(page.data() + HEADER + 3, 2);
 
-    database_file.seekg(16); // Skip the first 16 bytes of the header
+    std::cout << "database page size: " << db.page_size << std::endl;
+    std::cout << "number of tables: " << num_tables << std::endl;
 
-    char buffer[2];
-    database_file.read(buffer, 2);
-
-    unsigned short page_size = two_be_bytes_to_char(buffer);
-
-    std::cout << "database page size: " << page_size << std::endl;
-
-    database_file.seekg(HEADER + 3);
-    database_file.read(buffer, 2);
-
-    unsigned short num_of_tables = two_be_bytes_to_char(buffer);
-
-    std::cout << "number of tables: " << num_of_tables << std::endl;
   } else if (command == ".tables") {
-    // TODO: tables
-    std::ifstream database_file(database_file_path, std::ios::binary);
-    if (!database_file) {
-      std::cerr << "Failed to open the database file" << std::endl;
-      return 1;
-    }
-
-    char buffer[2];
-
-    database_file.seekg(16); // Skip the first 16 bytes of the header
-    database_file.read(buffer, 2);
-    unsigned short page_size = two_be_bytes_to_char(buffer);
-
-    std::vector<uint8_t> page(page_size);
-    database_file.seekg(0);
-    database_file.read(reinterpret_cast<char *>(page.data()), page_size);
+    Database db(database_file_path);
+    std::vector<uint8_t> page = db.read_page(1);
 
     uint64_t num_cells = (page[HEADER + 3] << 8) | page[HEADER + 4];
     for (int i = 0; i < num_cells; i++) {
@@ -141,7 +89,27 @@ int main(int argc, char *argv[]) {
         continue;
       std::cout << cols[1] << " ";
     }
-  }
+  } else if (command.starts_with("SELECT")) {
+    // HACK: parse later
 
+    std::vector<std::string> select_command = split_ws(command);
+
+    const std::string table_name = select_command.back();
+
+    Database db(database_file_path);
+    std::vector<uint8_t> page = db.read_page(1);
+
+    uint64_t num_cells = read_u16(page, HEADER + 3);
+
+    for (int i = 0; i < num_cells; i++) {
+      size_t ptr = HEADER + 8 + i * 2;
+      uint16_t cell_offset = read_u16(page, ptr);
+      std::vector<std::string> cols = read_record(page, cell_offset);
+      if (cols[1] == table_name) {
+        std::cout << cols[3] << std::endl;
+        break;
+      }
+    }
+  }
   return 0;
 }
