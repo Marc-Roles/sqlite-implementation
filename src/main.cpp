@@ -107,7 +107,10 @@ int main(int argc, char *argv[]) {
       uint16_t cell_offset = read_u16(page, ptr);
       std::vector<std::string> cols = read_record(page, cell_offset);
       if (cols[1] == table_name) {
-        std::cout << cols[3] << std::endl;
+        std::vector<uint8_t> page = db.read_page(std::stoi(cols[3]));
+        uint16_t count = read_u16(page, 3);
+        std::cout << count << std::endl;
+
         break;
       }
     }
