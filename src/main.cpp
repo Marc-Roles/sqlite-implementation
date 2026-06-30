@@ -1,3 +1,4 @@
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -89,7 +90,7 @@ int main(int argc, char *argv[]) {
         continue;
       std::cout << cols[1] << " ";
     }
-  } else if (command.starts_with("SELECT")) {
+  } else if (to_lower(command).starts_with("select")) {
     // HACK: parse later
 
     std::vector<std::string> select_command = split_ws(command);

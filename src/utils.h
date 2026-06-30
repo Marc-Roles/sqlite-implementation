@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -80,4 +81,10 @@ inline std::vector<std::string> read_record(const std::vector<uint8_t> &page,
 
 inline uint16_t read_u16(const std::vector<uint8_t> &buf, size_t off) {
   return (buf[off] << 8) | buf[off + 1];
+}
+
+inline std::string to_lower(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  return s;
 }
